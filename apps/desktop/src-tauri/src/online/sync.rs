@@ -456,6 +456,29 @@ mod tests {
         format!("5c0a1b2c-0000-4000-8000-{n:012}")
     }
 
+    /// An RFC 3339 timestamp `days` before now, so fixtures stay inside the
+    /// feed retention window (`FEED_KEEP_MS`) whatever day the suite runs.
+    fn days_ago(days: u64) -> String {
+        let secs = (now_ms() / 1000).saturating_sub(days * 86_400);
+        let (day, rem) = (secs / 86_400, secs % 86_400);
+        // Civil date from days since the epoch (Hinnant's algorithm).
+        let z = i64::try_from(day).unwrap() + 719_468;
+        let era = z.div_euclid(146_097);
+        let doe = z.rem_euclid(146_097);
+        let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let d = doy - (153 * mp + 2) / 5 + 1;
+        let m = if mp < 10 { mp + 3 } else { mp - 9 };
+        let y = yoe + era * 400 + i64::from(m <= 2);
+        format!(
+            "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}+00:00",
+            rem / 3600,
+            rem % 3600 / 60,
+            rem % 60
+        )
+    }
+
     fn chapter_json(id: &str, manga: &str, number: &str, language: &str, at: &str) -> Value {
         json!({
             "id": id,
@@ -610,6 +633,13 @@ mod tests {
         );
     }
 
+    #[test]
+    fn days_ago_round_trips_through_the_parser() {
+        let parsed = parse_timestamp(&days_ago(10)).unwrap();
+        let expected = i64::try_from(now_ms()).unwrap() - 10 * 86_400_000;
+        assert!((parsed - expected).abs() < 5_000);
+    }
+
     #[tokio::test]
     async fn the_first_feed_refresh_announces_nothing_and_later_ones_report_new_chapters() {
         let server = MockServer::start().await;
@@ -624,7 +654,7 @@ mod tests {
                 M1,
                 "1",
                 "pl",
-                "2026-11-01T10:00:00+00:00",
+                &days_ago(10),
             )]))
             .up_to_n_times(1)
             .mount(&server)
@@ -638,8 +668,8 @@ mod tests {
         Mock::given(method("GET"))
             .and(path("/user/follows/manga/feed"))
             .respond_with(collection(vec![
-                chapter_json(&cid(2), M1, "2", "pl", "2026-11-08T10:00:00+00:00"),
-                chapter_json(&cid(1), M1, "1", "pl", "2026-11-01T10:00:00+00:00"),
+                chapter_json(&cid(2), M1, "2", "pl", &days_ago(3)),
+                chapter_json(&cid(1), M1, "1", "pl", &days_ago(10)),
             ]))
             .mount(&server)
             .await;
